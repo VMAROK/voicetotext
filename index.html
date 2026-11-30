@@ -91,9 +91,9 @@ select,input[type=password],input[type=text]{font:inherit;font-size:.95rem;color
     <div class="grid">
       <label class="field">Engine
         <select id="engine">
-          <option value="local">On-device Whisper (every browser, private, free)</option>
+          <option value="native">Live (words appear as you talk)</option>
           <option value="cloud">OpenAI cloud (most accurate, needs API key)</option>
-          <option value="native">Browser built-in (live text, Chrome/Edge/Safari)</option>
+          <option value="local">On-device Whisper (for Firefox, one-time download)</option>
         </select>
       </label>
       <label class="field">Language
@@ -130,6 +130,8 @@ const S = { state:"idle", rec:null, chunks:[], stream:null, mime:"", t0:0, tick:
 const get=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const set=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 ta.value=get("cd_draft")||"";
+const NativeSR = window.SpeechRecognition || window.webkitSpeechRecognition;
+if(!get("cd_engine")) $("engine").value = NativeSR ? "native" : "local";
 for (const id of ["engine","lang","model","key","cloudModel"]) { const v=get("cd_"+id); if(v) $(id).value=v; $(id).addEventListener("change",()=>{set("cd_"+id,$(id).value);refreshEngine();}); }
 
 /* ---------- ui helpers ---------- */
@@ -155,7 +157,6 @@ function append(t){
 }
 
 /* ---------- engine selection ---------- */
-const NativeSR = window.SpeechRecognition || window.webkitSpeechRecognition;
 function refreshEngine(){
   const e=$("engine").value;
   document.querySelectorAll("[data-for]").forEach(el=>el.hidden=el.dataset.for!==e);
@@ -165,7 +166,7 @@ function refreshEngine(){
     native:"Uses your browser's own speech service and shows words live. Not available in Firefox. Accuracy varies by browser."
   };
   $("engineNote").textContent=notes[e];
-  $("engineName").textContent={local:"On-device Whisper",cloud:"OpenAI cloud",native:"Browser built-in"}[e];
+  $("engineName").textContent={local:"On-device Whisper",cloud:"OpenAI cloud",native:"Live"}[e];
   if(e==="native" && !NativeSR) say("This browser has no built-in speech engine. Switch to On-device Whisper.","err");
 }
 refreshEngine();
@@ -267,10 +268,10 @@ async function transcribeLocal(blob){
 /* ---------- browser built-in (live) ---------- */
 function startNative(){
   if(!NativeSR){ say("This browser has no built-in speech engine. Switch to On-device Whisper in settings.","err"); $("settings").open=true; return; }
-  const sr=new NativeSR(); S.native=sr; S.nativeWanted=true;
+  const sr=new NativeSR(); S.native=sr; S.lastFinal=""; S.nativeWanted=true;
   sr.continuous=true; sr.interimResults=true; sr.maxAlternatives=1;
   const l=$("lang").value; sr.lang = l==="auto" ? (navigator.language||"en-US") : ({en:"en-US",es:"es-ES",fr:"fr-FR",de:"de-DE",pt:"pt-BR",it:"it-IT",zh:"zh-CN",ja:"ja-JP",hi:"hi-IN",ar:"ar-SA"}[l]);
-  sr.onresult=e=>{ let interim=""; for(let i=e.resultIndex;i<e.results.length;i++){ const r=e.results[i]; if(r.isFinal){ let t=r[0].transcript.trim(); t=t.charAt(0).toUpperCase()+t.slice(1); if(!/[.!?]$/.test(t)) t+="."; append(t);} else interim+=r[0].transcript; } partial.textContent=interim; };
+  sr.onresult=e=>{ let interim=""; for(let i=e.resultIndex;i<e.results.length;i++){ const r=e.results[i]; if(r.isFinal){ let t=r[0].transcript.trim(); if(S.lastFinal && t.toLowerCase().startsWith(S.lastFinal.toLowerCase())) { const rest=t.slice(S.lastFinal.length).trim(); S.lastFinal=t; t=rest; if(!t) continue; } else S.lastFinal=t; t=t.charAt(0).toUpperCase()+t.slice(1); if(!/[.!?]$/.test(t)) t+="."; append(t);} else interim+=r[0].transcript; } partial.textContent=interim; };
   sr.onerror=e=>{ if(e.error==="not-allowed"||e.error==="service-not-allowed"){S.nativeWanted=false;say("Microphone blocked. Allow it in your browser's site settings.","err");} else if(e.error!=="no-speech"&&e.error!=="aborted") say("Speech error: "+e.error,"err"); };
   sr.onend=()=>{ if(S.nativeWanted){ try{sr.start();return;}catch(e){} } partial.textContent=""; setState("idle"); };
   try{ sr.start(); setState("recording"); say(""); }catch(e){ say("Couldn't start: "+e.message,"err"); }
