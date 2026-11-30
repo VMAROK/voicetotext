@@ -56,6 +56,15 @@ select,input[type=password],input[type=text]{font:inherit;font-size:.95rem;color
 .note{font-size:.85rem;color:var(--muted);margin:10px 0 0;line-height:1.5}
 .progress{height:4px;background:var(--line);border-radius:2px;overflow:hidden}
 .progress>div{height:100%;width:0;background:var(--accent);transition:width .2s}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.doc{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px 16px;display:flex;flex-direction:column;gap:12px}
+.doc-head{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap}
+.doc-name{font-weight:600;min-width:0;overflow-wrap:anywhere}
+.doc-state{font-family:var(--mono);font-size:.78rem;color:var(--muted)}
+.doc-state.dirty{color:var(--rec)} .doc-state.saved{color:var(--ok)}
+.doc-view{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:12px 14px;max-height:260px;overflow:auto;white-space:pre-wrap;font:400 .95rem/1.6 var(--sans);overflow-wrap:anywhere}
+.doc-view mark{background:color-mix(in srgb,var(--accent) 22%,transparent);color:inherit;border-radius:3px}
+.doc-empty{color:var(--muted);font-size:.92rem;margin:0}
 </style>
 </head>
 <body>
@@ -89,6 +98,23 @@ select,input[type=password],input[type=text]{font:inherit;font-size:.95rem;color
   </div>
   <div class="toast" id="toast" role="status"></div>
 
+  <section class="doc" aria-label="Document">
+    <div class="doc-head">
+      <div><div class="doc-name" id="docName">No document open</div><div class="doc-state" id="docState"></div></div>
+      <div class="actions">
+        <button class="btn" id="docOpen" type="button">Open document</button>
+        <button class="btn" id="docSave" type="button" hidden>Download updated file</button>
+      </div>
+    </div>
+    <input type="file" id="docFile" accept=".txt,.md,.markdown,.docx,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
+    <p class="doc-empty" id="docEmpty">Open a .txt, .md or .docx file. What you dictate gets added to the end of it. Nothing already in it is changed.</p>
+    <div class="doc-view" id="docView" hidden></div>
+    <div class="actions" id="docActions" hidden>
+      <button class="btn primary" id="docAdd" type="button">Add to document</button>
+      <label class="toggle"><input type="checkbox" id="autoAdd"> Auto-add when I press Stop</label>
+    </div>
+  </section>
+
   <details id="settings">
     <summary>Speech engine &amp; settings</summary>
     <div class="grid">
@@ -117,6 +143,7 @@ select,input[type=password],input[type=text]{font:inherit;font-size:.95rem;color
   </details>
 </div>
 
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
 <script type="module">
 const $ = id => document.getElementById(id);
 const ta=$("text"), mic=$("mic"), partial=$("partial");
@@ -280,7 +307,7 @@ async function onRecorded(){
     const text = await transcribeLocal(blob);
     append(stripPunct(text)); say(text.trim()?"Done.":"No speech detected.", text.trim()?"ok":"");
   }catch(e){ console.error(e); say(e.message||String(e),"err"); }
-  progress(null); setState("idle");
+  progress(null); setState("idle"); afterStop();
 }
 
 
@@ -337,11 +364,108 @@ function startNative(){
   const l=$("lang").value; sr.lang = l==="auto" ? (navigator.language||"en-US") : ({en:"en-US",es:"es-ES",fr:"fr-FR",de:"de-DE",pt:"pt-BR",it:"it-IT",zh:"zh-CN",ja:"ja-JP",hi:"hi-IN",ar:"ar-SA"}[l]);
   sr.onresult=e=>{ let interim=""; for(let i=e.resultIndex;i<e.results.length;i++){ const r=e.results[i]; if(r.isFinal){ let t=r[0].transcript.trim(); if(S.lastFinal && t.toLowerCase().startsWith(S.lastFinal.toLowerCase())) { const rest=t.slice(S.lastFinal.length).trim(); S.lastFinal=t; t=rest; if(!t) continue; } else S.lastFinal=t; append(t);} else interim+=r[0].transcript; } partial.textContent=interim; };
   sr.onerror=e=>{ if(e.error==="not-allowed"||e.error==="service-not-allowed"){S.nativeWanted=false;say("Microphone blocked. Allow it in your browser's site settings.","err");} else if(e.error!=="no-speech"&&e.error!=="aborted") say("Speech error: "+e.error,"err"); };
-  sr.onend=()=>{ if(S.nativeWanted){ try{sr.start();return;}catch(e){} } partial.textContent=""; setState("idle"); };
+  sr.onend=()=>{ if(S.nativeWanted){ try{sr.start();return;}catch(e){} } partial.textContent=""; setState("idle"); afterStop(); };
   try{ markStart(); sr.start(); setState("recording"); say(""); }catch(e){ say("Couldn't start: "+e.message,"err"); }
 }
 function stopNative(){ S.nativeWanted=false; S.native?.stop(); }
 
+
+
+/* ---------- document: open, append, save ---------- */
+const D={ name:"", kind:"", text:"", zip:null, xml:"", handle:null, dirty:false, lastAdded:"" };
+const canFS = "showOpenFilePicker" in window;
+const xmlEsc=t=>t.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+function docxText(xml){
+  return xml.split(/<\/w:p>/).map(p=>{
+    let out=""; p.replace(/<w:t(?:\s[^>]*)?>([^<]*)<\/w:t>|<w:tab\/>|<w:br\/>/g,(m,t)=>{ out+= t!==undefined ? t : m.startsWith("<w:tab")?"\t":"\n"; return ""; });
+    return out.replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&apos;/g,"'").replace(/&amp;/g,"&");
+  }).join("\n").replace(/\n+$/,"");
+}
+function renderDoc(){
+  const open=!!D.kind;
+  $("docName").textContent = open ? D.name : "No document open";
+  $("docEmpty").hidden=open; $("docView").hidden=!open; $("docActions").hidden=!open;
+  $("docSave").hidden = !open || !!D.handle;
+  $("docSave").disabled = !D.dirty;
+  $("docOpen").textContent = open ? "Open another" : "Open document";
+  const st=$("docState");
+  st.className="doc-state"+(D.dirty?" dirty":open?" saved":"");
+  st.textContent = !open ? "" : D.handle ? (D.dirty?"Saving…":"Saved to the original file") : (D.dirty?"Changes not downloaded yet":"Up to date");
+  if(!open) return;
+  const v=$("docView"); v.textContent="";
+  const full = D.kind==="docx" ? docxText(D.xml) : D.text;
+  const tail = D.lastAdded && full.endsWith(D.lastAdded) ? D.lastAdded : "";
+  v.append(document.createTextNode(full.slice(0, full.length-tail.length) || (tail?"":"(empty document)")));
+  if(tail){ const m=document.createElement("mark"); m.textContent=tail; v.append(m); }
+  v.scrollTop=v.scrollHeight;
+}
+async function loadFile(file, handle){
+  const ext=(file.name.split(".").pop()||"").toLowerCase();
+  try{
+    if(ext==="docx"){
+      if(!window.JSZip) throw new Error("Word support didn't load. Check your connection and reload.");
+      const zip=await JSZip.loadAsync(await file.arrayBuffer());
+      const f=zip.file("word/document.xml"); if(!f) throw new Error("That .docx file looks damaged.");
+      Object.assign(D,{kind:"docx",zip,xml:await f.async("string"),text:""});
+    } else if(["txt","md","markdown"].includes(ext) || file.type.startsWith("text/")){
+      Object.assign(D,{kind:"text",text:await file.text(),zip:null,xml:""});
+    } else { say("Open a .txt, .md or .docx file.","err"); return; }
+    Object.assign(D,{name:file.name,handle:handle||null,dirty:false,lastAdded:""});
+    say("Opened "+file.name+".","ok"); renderDoc();
+  }catch(e){ say(e.message||"Couldn't open that file.","err"); }
+}
+$("docOpen").onclick=async()=>{
+  if(canFS){
+    try{
+      const [h]=await window.showOpenFilePicker({types:[{description:"Documents",accept:{"text/plain":[".txt",".md",".markdown"],"application/vnd.openxmlformats-officedocument.wordprocessingml.document":[".docx"]}}]});
+      let ok=true; try{ ok=(await h.requestPermission({mode:"readwrite"}))==="granted"; }catch(e){ ok=false; }
+      await loadFile(await h.getFile(), ok?h:null);
+    }catch(e){ if(e.name!=="AbortError") $("docFile").click(); }
+  } else $("docFile").click();
+};
+$("docFile").onchange=e=>{ const f=e.target.files[0]; if(f) loadFile(f,null); e.target.value=""; };
+async function docBlob(){
+  if(D.kind==="docx"){ D.zip.file("word/document.xml",D.xml); return await D.zip.generateAsync({type:"blob",mimeType:"application/vnd.openxmlformats-officedocument.wordprocessingml.document"}); }
+  return new Blob([D.text],{type:"text/plain;charset=utf-8"});
+}
+async function saveDoc(){
+  if(!D.kind) return;
+  const blob=await docBlob();
+  if(D.handle){
+    try{ const w=await D.handle.createWritable(); await w.write(blob); await w.close(); D.dirty=false; renderDoc(); return true; }
+    catch(e){ D.handle=null; say("Couldn't write to the original file, so you can download the updated copy instead.","err"); renderDoc(); return false; }
+  }
+  const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=D.name; document.body.append(a); a.click(); a.remove();
+  setTimeout(()=>URL.revokeObjectURL(a.href),4000); D.dirty=false; renderDoc(); return true;
+}
+$("docSave").onclick=saveDoc;
+async function addToDoc(fromAuto){
+  if(!D.kind){ say("Open a document first.","err"); return; }
+  const add=ta.value.trim();
+  if(!add){ if(!fromAuto) say("Nothing to add yet. Dictate something first."); return; }
+  if(D.kind==="docx"){
+    const paras=add.split(/\n/).map(l=>l.trim()?`<w:p><w:r><w:t xml:space="preserve">${xmlEsc(l)}</w:t></w:r></w:p>`:"<w:p/>").join("");
+    const end=D.xml.lastIndexOf("</w:body>");
+    const sp=D.xml.lastIndexOf("<w:sectPr",end);
+    const at = sp>-1 && D.xml.lastIndexOf("</w:p>",end)<sp ? sp : end;
+    D.xml=D.xml.slice(0,at)+paras+D.xml.slice(at);
+  } else {
+    const sep = !D.text ? "" : /\n$/.test(D.text) ? "" : "\n";
+    D.text += sep + add + "\n";
+  }
+  D.lastAdded = add; D.dirty=true;
+  const n=(add.match(/\S+/g)||[]).length;
+  S.prev=ta.value; ta.value=""; count(); $("undo").disabled=false;
+  renderDoc();
+  if(D.handle){ if(await saveDoc()) say(`Added ${n} word${n===1?"":"s"} to ${D.name} and saved.`,"ok"); }
+  else say(`Added ${n} word${n===1?"":"s"} to ${D.name}. Press “Download updated file” to save it.`,"ok");
+}
+$("docAdd").onclick=()=>addToDoc(false);
+const aa=get("cd_autoAdd"); if(aa!==null) $("autoAdd").checked = aa==="1";
+$("autoAdd").addEventListener("change",e=>set("cd_autoAdd",e.target.checked?"1":"0"));
+function afterStop(){ if($("autoAdd").checked && D.kind) addToDoc(true); }
+window.addEventListener("beforeunload",e=>{ if(D.dirty && !D.handle){ e.preventDefault(); e.returnValue=""; } });
+renderDoc();
 
 /* ---------- controls ---------- */
 function toggle(){
