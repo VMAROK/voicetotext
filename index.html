@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Clear Dictation</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
+<style>
+:root{
+  --bg:#f3f5f7; --panel:#ffffff; --ink:#15202b; --muted:#5d6b78; --line:#d8dee4;
+  --accent:#1f5fbf; --rec:#d1342f; --ok:#1d7f4e; --soft:#8a97a3;
+  --sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+  --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
+  color-scheme:light;
+}
+@media (prefers-color-scheme:dark){:root{
+  --bg:#0f151b; --panel:#17202a; --ink:#e6edf3; --muted:#93a1ae; --line:#2a3642;
+  --accent:#6aa3ff; --rec:#ff6b63; --ok:#4cc58a; --soft:#6b7b89; color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{min-height:100%;margin:0}
+body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:16px;
+  padding:max(20px,env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) max(20px,env(safe-area-inset-bottom)) max(16px,env(safe-area-inset-left))}
+.wrap{max-width:780px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap}
+h1{font-size:1.25rem;font-weight:600;margin:0}
+.status{font-family:var(--mono);font-size:.8rem;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;display:flex;align-items:center;gap:8px}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--line)}
+.status.live{color:var(--rec)} .status.live .dot{background:var(--rec);animation:pulse 1.2s infinite}
+.status.busy{color:var(--accent)} .status.busy .dot{background:var(--accent);animation:pulse 1.2s infinite}
+@keyframes pulse{50%{opacity:.3}}
+@media (prefers-reduced-motion:reduce){.dot{animation:none!important}}
+.bar{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+.mic{display:flex;align-items:center;gap:10px;border:0;border-radius:999px;padding:14px 26px;font:600 1.05rem var(--sans);background:var(--accent);color:#fff;cursor:pointer}
+.mic svg{width:22px;height:22px}
+.mic.live{background:var(--rec)}
+.mic:disabled{opacity:.5;cursor:not-allowed}
+.timer{font-family:var(--mono);color:var(--muted);font-variant-numeric:tabular-nums}
+button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
+.sheet{background:var(--panel);border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column}
+textarea{border:0;background:transparent;color:var(--ink);font:400 1.1rem/1.65 var(--sans);padding:18px 20px 6px;resize:vertical;min-height:300px;width:100%}
+textarea::placeholder{color:var(--soft)}
+.partial{padding:0 20px 14px;min-height:1.6em;color:var(--soft);font-style:italic}
+.meta{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;border-top:1px solid var(--line);padding:10px 20px;font-family:var(--mono);font-size:.78rem;color:var(--muted);font-variant-numeric:tabular-nums}
+.actions{display:flex;gap:8px;flex-wrap:wrap}
+.btn{border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:10px 16px;font:500 .95rem var(--sans);cursor:pointer}
+.btn:disabled{opacity:.45;cursor:not-allowed}
+.toast{font-size:.92rem;color:var(--muted);min-height:1.3em}
+.toast.err{color:var(--rec)} .toast.ok{color:var(--ok)}
+details{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 16px}
+summary{cursor:pointer;font-weight:500}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;margin-top:12px}
+.field{display:flex;flex-direction:column;gap:5px;font-size:.88rem;color:var(--muted);min-width:0}
+select,input[type=password],input[type=text]{font:inherit;font-size:.95rem;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px 10px;width:100%}
+.note{font-size:.85rem;color:var(--muted);margin:10px 0 0;line-height:1.5}
+.progress{height:4px;background:var(--line);border-radius:2px;overflow:hidden}
+.progress>div{height:100%;width:0;background:var(--accent);transition:width .2s}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>Clear Dictation</h1>
+    <div class="status" id="status"><span class="dot"></span><span id="statusText">Ready</span></div>
+  </header>
+
+  <div class="bar">
+    <button class="mic" id="mic" type="button" aria-pressed="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+      <span id="micLabel">Start dictating</span>
+    </button>
+    <span class="timer" id="timer"></span>
+    <span class="toast" id="engineName"></span>
+  </div>
+  <div class="progress" id="progress" hidden><div id="progressBar"></div></div>
+
+  <div class="sheet">
+    <textarea id="text" spellcheck="true" placeholder="Press Start, speak, then press Stop. Say “new paragraph” or “new line” for breaks. You can type and edit here too."></textarea>
+    <div class="partial" id="partial" aria-live="polite"></div>
+    <div class="meta"><span id="count">0 words</span><span>Draft saved on this device</span></div>
+  </div>
+
+  <div class="actions">
+    <button class="btn" id="copy" type="button">Copy text</button>
+    <button class="btn" id="undo" type="button" disabled>Undo</button>
+    <button class="btn" id="clear" type="button">Clear</button>
+  </div>
+  <div class="toast" id="toast" role="status"></div>
+
+  <details id="settings">
+    <summary>Speech engine &amp; settings</summary>
+    <div class="grid">
+      <label class="field">Engine
+        <select id="engine">
+          <option value="local">On-device Whisper (every browser, private, free)</option>
+          <option value="cloud">OpenAI cloud (most accurate, needs API key)</option>
+          <option value="native">Browser built-in (live text, Chrome/Edge/Safari)</option>
+        </select>
+      </label>
+      <label class="field">Language
+        <select id="lang">
+          <option value="en">English</option><option value="auto">Auto-detect</option>
+          <option value="es">Spanish</option><option value="fr">French</option><option value="de">German</option>
+          <option value="pt">Portuguese</option><option value="it">Italian</option><option value="zh">Chinese</option>
+          <option value="ja">Japanese</option><option value="hi">Hindi</option><option value="ar">Arabic</option>
+        </select>
+      </label>
+      <label class="field" data-for="local">On-device model
+        <select id="model">
+          <option value="onnx-community/whisper-small">Small – more accurate (~250 MB, one-time)</option>
+          <option value="onnx-community/whisper-base">Base – faster (~80 MB, one-time)</option>
+        </select>
+      </label>
+      <label class="field" data-for="cloud">OpenAI API key
+        <input type="password" id="key" placeholder="sk-…" autocomplete="off">
+      </label>
+      <label class="field" data-for="cloud">Cloud model
+        <input type="text" id="cloudModel" value="gpt-4o-transcribe">
+      </label>
+    </div>
+    <p class="note" id="engineNote"></p>
+  </details>
+</div>
+
+<script type="module">
+const $ = id => document.getElementById(id);
+const ta=$("text"), mic=$("mic"), partial=$("partial");
+const S = { state:"idle", rec:null, chunks:[], stream:null, mime:"", t0:0, tick:null, native:null, nativeWanted:false, asr:null, asrId:"", prev:null };
+
+/* ---------- storage ---------- */
+const get=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
+const set=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
+ta.value=get("cd_draft")||"";
+for (const id of ["engine","lang","model","key","cloudModel"]) { const v=get("cd_"+id); if(v) $(id).value=v; $(id).addEventListener("change",()=>{set("cd_"+id,$(id).value);refreshEngine();}); }
+
+/* ---------- ui helpers ---------- */
+function say(m,k){$("toast").textContent=m;$("toast").className="toast"+(k?" "+k:"")}
+function count(){const n=(ta.value.trim().match(/\S+/g)||[]).length;$("count").textContent=n+(n===1?" word":" words");set("cd_draft",ta.value)}
+ta.addEventListener("input",count); count();
+function setState(s,label){
+  S.state=s;
+  mic.classList.toggle("live",s==="recording");
+  mic.setAttribute("aria-pressed",s==="recording");
+  mic.disabled = s==="working";
+  $("micLabel").textContent = s==="recording"?"Stop": s==="working"?"Transcribing…":"Start dictating";
+  $("status").className="status"+(s==="recording"?" live":s==="working"?" busy":"");
+  $("statusText").textContent = label || {idle:"Ready",recording:"Listening",working:"Transcribing"}[s];
+}
+function progress(p){ $("progress").hidden = p==null; $("progressBar").style.width=(p||0)+"%"; }
+function append(t){
+  t=t.replace(/\s*\bnew paragraph\b[.,!?]?\s*/gi,"\n\n").replace(/\s*\bnew line\b[.,!?]?\s*/gi,"\n").trim();
+  if(!t) return;
+  S.prev=ta.value; $("undo").disabled=false;
+  const sep = !ta.value.trim() ? "" : /\n$/.test(ta.value) || /^\n/.test(t) ? "" : " ";
+  ta.value=(ta.value.trim()?ta.value:"")+sep+t; ta.scrollTop=ta.scrollHeight; count();
+}
+
+/* ---------- engine selection ---------- */
+const NativeSR = window.SpeechRecognition || window.webkitSpeechRecognition;
+function refreshEngine(){
+  const e=$("engine").value;
+  document.querySelectorAll("[data-for]").forEach(el=>el.hidden=el.dataset.for!==e);
+  const notes={
+    local:"Runs Whisper entirely in your browser. Works in Chrome, Edge, Firefox, Safari and mobile browsers. The model downloads once, then works offline. Your audio never leaves your device.",
+    cloud:"Sends each recording to OpenAI for transcription. Best accuracy, especially with names, accents and noise. Your key is stored only in this browser and sent only to api.openai.com.",
+    native:"Uses your browser's own speech service and shows words live. Not available in Firefox. Accuracy varies by browser."
+  };
+  $("engineNote").textContent=notes[e];
+  $("engineName").textContent={local:"On-device Whisper",cloud:"OpenAI cloud",native:"Browser built-in"}[e];
+  if(e==="native" && !NativeSR) say("This browser has no built-in speech engine. Switch to On-device Whisper.","err");
+}
+refreshEngine();
+
+/* ---------- recording (local + cloud) ---------- */
+function pickMime(){
+  if(!window.MediaRecorder) return null;
+  for(const m of ["audio/webm;codecs=opus","audio/mp4","audio/ogg;codecs=opus","audio/webm","audio/aac"]) if(MediaRecorder.isTypeSupported?.(m)) return m;
+  return "";
+}
+async function startRecording(){
+  if(!navigator.mediaDevices?.getUserMedia){ say("Microphone access needs HTTPS. Open this page from an https:// address or localhost.","err"); return; }
+  const mime=pickMime(); if(mime===null){ say("This browser can't record audio. Update it or try another browser.","err"); return; }
+  try{
+    S.stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+  }catch(e){ say(e.name==="NotAllowedError"?"Microphone blocked. Allow it in your browser's site settings and try again.":"Couldn't open the microphone: "+e.message,"err"); return; }
+  S.chunks=[]; S.mime=mime;
+  S.rec = mime ? new MediaRecorder(S.stream,{mimeType:mime}) : new MediaRecorder(S.stream);
+  S.mime = S.rec.mimeType || mime || "audio/webm";
+  S.rec.ondataavailable=e=>{ if(e.data.size) S.chunks.push(e.data); };
+  S.rec.onstop=onRecorded;
+  S.rec.start(1000);
+  S.t0=Date.now(); S.tick=setInterval(()=>{const s=Math.floor((Date.now()-S.t0)/1000);$("timer").textContent=Math.floor(s/60)+":"+String(s%60).padStart(2,"0")},500);
+  setState("recording"); say("");
+  if($("engine").value==="local") loadLocal().catch(()=>{}); // warm up while you talk
+}
+function stopRecording(){ clearInterval(S.tick); $("timer").textContent=""; S.rec?.state!=="inactive" && S.rec.stop(); S.stream?.getTracks().forEach(t=>t.stop()); }
+async function onRecorded(){
+  const blob=new Blob(S.chunks,{type:S.mime});
+  if(blob.size<1000){ setState("idle"); say("Nothing was recorded. Check your microphone."); return; }
+  setState("working");
+  try{
+    const text = $("engine").value==="cloud" ? await transcribeCloud(blob) : await transcribeLocal(blob);
+    append(text); say(text.trim()?"Done.":"No speech detected.", text.trim()?"ok":"");
+  }catch(e){ console.error(e); say(e.message||String(e),"err"); }
+  progress(null); setState("idle");
+}
+
+/* ---------- cloud (OpenAI) ---------- */
+async function transcribeCloud(blob){
+  const key=$("key").value.trim();
+  if(!key){ $("settings").open=true; throw new Error("Add your OpenAI API key in settings, or switch to On-device Whisper."); }
+  const ext = /mp4|aac/.test(S.mime)?"mp4":/ogg/.test(S.mime)?"ogg":"webm";
+  const fd=new FormData();
+  fd.append("file",blob,"dictation."+ext);
+  fd.append("model",$("cloudModel").value.trim()||"gpt-4o-transcribe");
+  if($("lang").value!=="auto") fd.append("language",$("lang").value);
+  fd.append("prompt","Transcribe exactly with correct punctuation, capitalization and paragraphing.");
+  const r=await fetch("https://api.openai.com/v1/audio/transcriptions",{method:"POST",headers:{Authorization:"Bearer "+key},body:fd});
+  const j=await r.json().catch(()=>({}));
+  if(!r.ok) throw new Error(r.status===401?"OpenAI rejected the API key. Check it in settings.":"OpenAI error: "+(j.error?.message||r.status));
+  return j.text||"";
+}
+
+/* ---------- on-device Whisper ---------- */
+async function loadLocal(){
+  const id=$("model").value;
+  if(S.asr && S.asrId===id) return S.asr;
+  if(S.loading && S.asrId===id) return S.loading;
+  S.asrId=id;
+  S.loading=(async()=>{
+    const { pipeline, env } = await import("https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.0.2");
+    env.allowLocalModels=false;
+    const files={};
+    const onProg=p=>{ if(p.status==="progress"&&p.total){ files[p.file]=[p.loaded,p.total]; let a=0,b=0; for(const[l,t] of Object.values(files)){a+=l;b+=t} progress(a/b*100); if(S.state!=="recording") setState("working","Downloading model "+Math.round(a/b*100)+"%"); } };
+    const gpu = !!navigator.gpu && !!(await navigator.gpu.requestAdapter().catch(()=>null));
+    try{
+      if(gpu) return await pipeline("automatic-speech-recognition",id,{device:"webgpu",dtype:{encoder_model:"fp32",decoder_model_merged:"q4"},progress_callback:onProg});
+    }catch(e){ console.warn("WebGPU failed, using WASM",e); }
+    return await pipeline("automatic-speech-recognition",id,{device:"wasm",dtype:"q8",progress_callback:onProg});
+  })();
+  try{ S.asr=await S.loading; } catch(e){ S.loading=null; S.asrId=""; throw new Error("Couldn't load the speech model. Check your connection and try again."); }
+  progress(null);
+  return S.asr;
+}
+async function toPCM16k(blob){
+  const buf=await blob.arrayBuffer();
+  const AC=window.AudioContext||window.webkitAudioContext;
+  const ac=new AC();
+  const decoded=await new Promise((res,rej)=>{ const p=ac.decodeAudioData(buf,res,rej); p?.then?.(res,rej); });
+  ac.close?.();
+  const len=Math.ceil(decoded.duration*16000);
+  const OAC=window.OfflineAudioContext||window.webkitOfflineAudioContext;
+  const off=new OAC(1,len,16000);
+  const src=off.createBufferSource(); src.buffer=decoded; src.connect(off.destination); src.start();
+  const out=await off.startRendering();
+  return out.getChannelData(0);
+}
+async function transcribeLocal(blob){
+  const [asr,audio]=await Promise.all([loadLocal(),toPCM16k(blob)]);
+  setState("working");
+  const lang=$("lang").value;
+  const opts={chunk_length_s:30,stride_length_s:5,task:"transcribe"};
+  if(lang!=="auto") opts.language=lang;
+  const r=await asr(audio,opts);
+  return (Array.isArray(r)?r.map(x=>x.text).join(" "):r.text)||"";
+}
+
+/* ---------- browser built-in (live) ---------- */
+function startNative(){
+  if(!NativeSR){ say("This browser has no built-in speech engine. Switch to On-device Whisper in settings.","err"); $("settings").open=true; return; }
+  const sr=new NativeSR(); S.native=sr; S.nativeWanted=true;
+  sr.continuous=true; sr.interimResults=true; sr.maxAlternatives=1;
+  const l=$("lang").value; sr.lang = l==="auto" ? (navigator.language||"en-US") : ({en:"en-US",es:"es-ES",fr:"fr-FR",de:"de-DE",pt:"pt-BR",it:"it-IT",zh:"zh-CN",ja:"ja-JP",hi:"hi-IN",ar:"ar-SA"}[l]);
+  sr.onresult=e=>{ let interim=""; for(let i=e.resultIndex;i<e.results.length;i++){ const r=e.results[i]; if(r.isFinal){ let t=r[0].transcript.trim(); t=t.charAt(0).toUpperCase()+t.slice(1); if(!/[.!?]$/.test(t)) t+="."; append(t);} else interim+=r[0].transcript; } partial.textContent=interim; };
+  sr.onerror=e=>{ if(e.error==="not-allowed"||e.error==="service-not-allowed"){S.nativeWanted=false;say("Microphone blocked. Allow it in your browser's site settings.","err");} else if(e.error!=="no-speech"&&e.error!=="aborted") say("Speech error: "+e.error,"err"); };
+  sr.onend=()=>{ if(S.nativeWanted){ try{sr.start();return;}catch(e){} } partial.textContent=""; setState("idle"); };
+  try{ sr.start(); setState("recording"); say(""); }catch(e){ say("Couldn't start: "+e.message,"err"); }
+}
+function stopNative(){ S.nativeWanted=false; S.native?.stop(); }
+
+/* ---------- controls ---------- */
+function toggle(){
+  const e=$("engine").value;
+  if(S.state==="recording"){ S.native&&S.nativeWanted ? stopNative() : stopRecording(); }
+  else if(S.state==="idle"){ e==="native" ? startNative() : startRecording(); }
+}
+mic.onclick=toggle;
+document.addEventListener("keydown",ev=>{ if(ev.code==="Space"&&!ev.repeat&&!["TEXTAREA","INPUT","SELECT","BUTTON"].includes(document.activeElement.tagName)){ev.preventDefault();toggle();} });
+$("copy").onclick=()=>{ (navigator.clipboard?.writeText(ta.value)||Promise.reject()).then(()=>say("Copied.","ok"),()=>{ta.select();document.execCommand?.("copy");say("Copied (or press Ctrl+C / ⌘C).");}); };
+$("undo").onclick=()=>{ if(S.prev!==null){ta.value=S.prev;S.prev=null;count();$("undo").disabled=true;say("Undone.");} };
+let armed=false;
+$("clear").onclick=()=>{ if(!armed){armed=true;$("clear").textContent="Tap again to clear";setTimeout(()=>{armed=false;$("clear").textContent="Clear"},3000);return;} armed=false;$("clear").textContent="Clear";S.prev=ta.value;ta.value="";count();$("undo").disabled=false; };
+</script>
+</body>
+</html>
