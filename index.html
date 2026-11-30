@@ -363,24 +363,39 @@ function startNative(){
   sr.continuous=true; sr.interimResults=true; sr.maxAlternatives=1;
   const l=$("lang").value; sr.lang = l==="auto" ? (navigator.language||"en-US") : ({en:"en-US",es:"es-ES",fr:"fr-FR",de:"de-DE",pt:"pt-BR",it:"it-IT",zh:"zh-CN",ja:"ja-JP",hi:"hi-IN",ar:"ar-SA"}[l]);
   S.interim=""; S.restarts=[];
-  sr.onresult=e=>{ let interim=""; for(let i=e.resultIndex;i<e.results.length;i++){ const r=e.results[i]; if(r.isFinal){ let t=r[0].transcript.trim(); if(S.lastFinal && t.length>S.lastFinal.length && t.toLowerCase().startsWith(S.lastFinal.toLowerCase())) { const rest=t.slice(S.lastFinal.length).trim(); S.lastFinal=t; t=rest; if(!t) continue; } else S.lastFinal=t; append(t);} else interim+=r[0].transcript; } S.interim=interim; partial.textContent=interim; };
+  S.committed="";
+  sr.onresult=e=>{
+    let finals="", interim="";
+    for(let i=0;i<e.results.length;i++){ const r=e.results[i], t=r[0].transcript; if(r.isFinal) finals+=(finals&&!/^\s/.test(t)?" ":"")+t; else interim+=t; }
+    finals=finals.replace(/\s+/g," ").trim();
+    if(finals!==S.committed){
+      let add;
+      if(finals.toLowerCase().startsWith(S.committed.toLowerCase())) add=finals.slice(S.committed.length);
+      else add=finals;                      // engine revised everything: take the new text
+      S.committed=finals;
+      if(add.trim()) append(add.trim());
+    }
+    // Safari sometimes repeats the finished text inside the interim result
+    if(S.committed && interim.toLowerCase().startsWith(S.committed.toLowerCase())) interim=interim.slice(S.committed.length);
+    S.interim=interim.trim(); partial.textContent=S.interim;
+  };
   const fatal={
     "not-allowed":"Microphone blocked. Allow microphone access for this site in your browser settings, then press Start again.",
-    "service-not-allowed":/iPhone|iPad|iPod/.test(navigator.userAgent)?"Speech recognition is off on this iPhone. Turn on Settings › General › Keyboard › Enable Dictation (and Siri), then reload. Or switch to On-device Whisper in settings.":"This browser blocks its speech service. Use Chrome, Edge or Safari, or switch to On-device Whisper in settings.",
+    "service-not-allowed":/iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent)?"Safari's live speech is off. To use it, turn on Siri and Dictation in Settings, then reload.":"This browser blocks its live speech service.",
     "audio-capture":"No microphone was found, or another app is using it. Close other apps using the mic and try again.",
-    "network":"This browser couldn't reach its speech service (Brave and some networks block it). I switched you to On-device Whisper. Press Start again.",
-    "language-not-supported":"Your browser can't do live speech in this language. Pick another language or switch to On-device Whisper."
+    "network":"This browser couldn't reach its live speech service.",
+    "language-not-supported":"Your browser can't do live speech in this language."
   };
   sr.onerror=e=>{
     if(fatal[e.error]){ S.nativeWanted=false; S.nativeErr=fatal[e.error];
-      if(e.error==="network"||(e.error==="service-not-allowed"&&!/iPhone|iPad|iPod/.test(navigator.userAgent))){ $("engine").value="local"; set("cd_engine","local"); refreshEngine(); } }
+      if(e.error!=="not-allowed"&&e.error!=="audio-capture"){ $("engine").value="local"; set("cd_engine","local"); refreshEngine(); S.nativeErr+=" Switched to On-device Whisper. Press Start again."; } }
     else if(e.error!=="no-speech"&&e.error!=="aborted") S.nativeErr="Speech error: "+e.error+". Press Start to try again.";
   };
   sr.onend=()=>{
     if(S.interim.trim()){ append(S.interim); S.interim=""; }   // never lose the last words
     if(S.nativeWanted){
       const now=Date.now(); S.restarts=S.restarts.filter(t=>now-t<5000); S.restarts.push(now);
-      if(S.restarts.length<=6){ try{ sr.start(); return; }catch(e){} }
+      if(S.restarts.length<=6){ try{ S.committed=""; sr.start(); return; }catch(e){} }
       S.nativeErr = S.nativeErr || "Live listening kept stopping on this browser. Press Start again, or switch to On-device Whisper in settings.";
     }
     S.nativeWanted=false; partial.textContent="";
@@ -389,6 +404,8 @@ function startNative(){
     afterStop();
   };
   S.nativeErr="";
+  clearTimeout(S.heardTimer); S.heard=false; sr.onaudiostart=()=>{S.heard=true;};
+  S.heardTimer=setTimeout(()=>{ if(S.nativeWanted && !S.heard && !ta.value.slice(S.segStart||0).trim()) say("Not hearing anything yet. Check that Safari has microphone access (aA menu › Website Settings › Microphone › Allow).","err"); },8000);
   try{ markStart(); sr.start(); setState("recording"); say(""); }catch(e){ S.nativeWanted=false; say("Couldn't start listening: "+e.message,"err"); }
 }
 function stopNative(){ S.nativeWanted=false; S.native?.stop(); }
