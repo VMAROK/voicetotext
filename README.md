@@ -1,5 +1,5 @@
-# Clear Dictation
+# Voice to Text
 
-Accurate voice-to-text in any browser. Open index.html over https (e.g. GitHub Pages).
+Live, accurate voice-to-text in your browser with optional automatic punctuation. Free, no accounts, no keys.
 
-Engines: on-device Whisper (default, private), OpenAI cloud (your API key), or the browser built-in recognizer.
+Live mode works in Chrome, Edge and Safari. Firefox uses an on-device Whisper model.

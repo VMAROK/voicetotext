@@ -95,7 +95,6 @@ select,input[type=password],input[type=text]{font:inherit;font-size:.95rem;color
       <label class="field">Engine
         <select id="engine">
           <option value="native">Live (words appear as you talk)</option>
-          <option value="cloud">OpenAI cloud (most accurate, needs API key)</option>
           <option value="local">On-device Whisper (for Firefox, one-time download)</option>
         </select>
       </label>
@@ -113,18 +112,8 @@ select,input[type=password],input[type=text]{font:inherit;font-size:.95rem;color
           <option value="onnx-community/whisper-base">Base – faster (~80 MB, one-time)</option>
         </select>
       </label>
-      <label class="field">OpenAI API key (optional)
-        <input type="password" id="key" placeholder="sk-…" autocomplete="off">
-      </label>
-      <label class="field">Exact punctuation model
-        <input type="text" id="punctModel" value="gpt-4o-mini">
-      </label>
-      <label class="field" data-for="cloud">Cloud model
-        <input type="text" id="cloudModel" value="gpt-4o-transcribe">
-      </label>
     </div>
     <p class="note" id="engineNote"></p>
-    <p class="note">With Auto punctuation on and an API key added, each dictation is also checked for exact commas, colons and periods when you press Stop. Your words are never changed. Without a key, the instant built-in rules are used.</p>
   </details>
 </div>
 
@@ -141,7 +130,9 @@ const ap=get("cd_autoPunct"); if(ap!==null) $("autoPunct").checked = ap==="1";
 $("autoPunct").addEventListener("change",e=>{set("cd_autoPunct",e.target.checked?"1":"0");say(e.target.checked?"Auto punctuation on.":"Auto punctuation off. Say “comma”, “period” and so on to punctuate.");});
 const NativeSR = window.SpeechRecognition || window.webkitSpeechRecognition;
 if(!get("cd_engine")) $("engine").value = NativeSR ? "native" : "local";
-for (const id of ["engine","lang","model","key","cloudModel","punctModel"]) { const v=get("cd_"+id); if(v) $(id).value=v; $(id).addEventListener("change",()=>{set("cd_"+id,$(id).value);refreshEngine();}); }
+try{localStorage.removeItem("cd_key")}catch(e){}
+if(get("cd_engine")==="cloud") set("cd_engine", NativeSR?"native":"local");
+for (const id of ["engine","lang","model"]) { const v=get("cd_"+id); if(v) $(id).value=v; $(id).addEventListener("change",()=>{set("cd_"+id,$(id).value);refreshEngine();}); }
 
 /* ---------- ui helpers ---------- */
 function say(m,k){$("toast").textContent=m;$("toast").className="toast"+(k?" "+k:"")}
@@ -250,16 +241,15 @@ function refreshEngine(){
   document.querySelectorAll("[data-for]").forEach(el=>el.hidden=el.dataset.for!==e);
   const notes={
     local:"Runs Whisper entirely in your browser. Works in Chrome, Edge, Firefox, Safari and mobile browsers. The model downloads once, then works offline. Your audio never leaves your device.",
-    cloud:"Sends each recording to OpenAI for transcription. Best accuracy, especially with names, accents and noise. Your key is stored only in this browser and sent only to api.openai.com.",
     native:"Uses your browser's own speech service and shows words live. Not available in Firefox. Accuracy varies by browser."
   };
   $("engineNote").textContent=notes[e];
-  $("engineName").textContent={local:"On-device Whisper",cloud:"OpenAI cloud",native:"Live"}[e];
+  $("engineName").textContent={local:"On-device Whisper",native:"Live"}[e];
   if(e==="native" && !NativeSR) say("This browser has no built-in speech engine. Switch to On-device Whisper.","err");
 }
 refreshEngine();
 
-/* ---------- recording (local + cloud) ---------- */
+/* ---------- recording (on-device) ---------- */
 function pickMime(){
   if(!window.MediaRecorder) return null;
   for(const m of ["audio/webm;codecs=opus","audio/mp4","audio/ogg;codecs=opus","audio/webm","audio/aac"]) if(MediaRecorder.isTypeSupported?.(m)) return m;
@@ -287,27 +277,12 @@ async function onRecorded(){
   if(blob.size<1000){ setState("idle"); say("Nothing was recorded. Check your microphone."); return; }
   setState("working");
   try{
-    const text = $("engine").value==="cloud" ? await transcribeCloud(blob) : await transcribeLocal(blob);
+    const text = await transcribeLocal(blob);
     append(stripPunct(text)); say(text.trim()?"Done.":"No speech detected.", text.trim()?"ok":"");
   }catch(e){ console.error(e); say(e.message||String(e),"err"); }
-  progress(null); setState("idle"); refine();
+  progress(null); setState("idle");
 }
 
-/* ---------- cloud (OpenAI) ---------- */
-async function transcribeCloud(blob){
-  const key=$("key").value.trim();
-  if(!key){ $("settings").open=true; throw new Error("Add your OpenAI API key in settings, or switch to On-device Whisper."); }
-  const ext = /mp4|aac/.test(S.mime)?"mp4":/ogg/.test(S.mime)?"ogg":"webm";
-  const fd=new FormData();
-  fd.append("file",blob,"dictation."+ext);
-  fd.append("model",$("cloudModel").value.trim()||"gpt-4o-transcribe");
-  if($("lang").value!=="auto") fd.append("language",$("lang").value);
-  if($("autoPunct").checked) fd.append("prompt","Transcribe exactly with correct punctuation, capitalization and paragraphing.");
-  const r=await fetch("https://api.openai.com/v1/audio/transcriptions",{method:"POST",headers:{Authorization:"Bearer "+key},body:fd});
-  const j=await r.json().catch(()=>({}));
-  if(!r.ok) throw new Error(r.status===401?"OpenAI rejected the API key. Check it in settings.":"OpenAI error: "+(j.error?.message||r.status));
-  return j.text||"";
-}
 
 /* ---------- on-device Whisper ---------- */
 async function loadLocal(){
@@ -362,35 +337,11 @@ function startNative(){
   const l=$("lang").value; sr.lang = l==="auto" ? (navigator.language||"en-US") : ({en:"en-US",es:"es-ES",fr:"fr-FR",de:"de-DE",pt:"pt-BR",it:"it-IT",zh:"zh-CN",ja:"ja-JP",hi:"hi-IN",ar:"ar-SA"}[l]);
   sr.onresult=e=>{ let interim=""; for(let i=e.resultIndex;i<e.results.length;i++){ const r=e.results[i]; if(r.isFinal){ let t=r[0].transcript.trim(); if(S.lastFinal && t.toLowerCase().startsWith(S.lastFinal.toLowerCase())) { const rest=t.slice(S.lastFinal.length).trim(); S.lastFinal=t; t=rest; if(!t) continue; } else S.lastFinal=t; append(t);} else interim+=r[0].transcript; } partial.textContent=interim; };
   sr.onerror=e=>{ if(e.error==="not-allowed"||e.error==="service-not-allowed"){S.nativeWanted=false;say("Microphone blocked. Allow it in your browser's site settings.","err");} else if(e.error!=="no-speech"&&e.error!=="aborted") say("Speech error: "+e.error,"err"); };
-  sr.onend=()=>{ if(S.nativeWanted){ try{sr.start();return;}catch(e){} } partial.textContent=""; setState("idle"); refine(); };
+  sr.onend=()=>{ if(S.nativeWanted){ try{sr.start();return;}catch(e){} } partial.textContent=""; setState("idle"); };
   try{ markStart(); sr.start(); setState("recording"); say(""); }catch(e){ say("Couldn't start: "+e.message,"err"); }
 }
 function stopNative(){ S.nativeWanted=false; S.native?.stop(); }
 
-
-/* ---------- exact punctuation with the user's OpenAI key ---------- */
-async function refine(){
-  const key=$("key").value.trim();
-  if(!key || !$("autoPunct").checked || S.segStart==null) return;
-  const start=S.segStart, full=ta.value, seg=full.slice(start);
-  if(seg.trim().split(/\s+/).length<3) return;
-  setState("working","Punctuating");
-  try{
-    const r=await fetch("https://api.openai.com/v1/chat/completions",{method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer "+key},
-      body:JSON.stringify({model:$("punctModel").value.trim()||"gpt-4o-mini",temperature:0,messages:[
-        {role:"system",content:"You restore punctuation in dictated text. Add or fix commas, periods, question marks, exclamation points, colons, semicolons, apostrophes, quotation marks and capitalization. Keep every word exactly as given, in the same order: do not add, remove, replace or correct any words, including slang and profanity. Keep existing line breaks. Return only the text."},
-        {role:"user",content:seg}]})});
-    const j=await r.json().catch(()=>({}));
-    if(!r.ok) throw new Error(r.status===401?"OpenAI rejected the API key.":(j.error?.message||"HTTP "+r.status));
-    let out=(j.choices?.[0]?.message?.content||"").trim();
-    const words=x=>x.toLowerCase().replace(/[^\p{L}\p{N}'\s]/gu," ").split(/\s+/).filter(Boolean).join(" ");
-    if(out && ta.value===full && words(out)===words(seg)){
-      const lead=seg.match(/^\s*/)[0];
-      S.prev=full; ta.value=full.slice(0,start)+lead+out; count(); $("undo").disabled=false;
-    }
-  }catch(e){ say("Exact punctuation failed: "+e.message+" Built-in punctuation was kept.","err"); }
-  setState("idle");
-}
 
 /* ---------- controls ---------- */
 function toggle(){
