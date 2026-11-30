@@ -331,6 +331,39 @@ function format(t, sentence){
   }
   return t;
 }
+
+/* ---------- names and quoted speech ---------- */
+const WHO="(?:he|she|I|they|you|we|it|someone|somebody|everyone|everybody|nobody|my mom|my dad|my mother|my father|my wife|my husband|my boss|my friend|the teacher|the guy|the lady|this guy|this girl|he just|she just|they just)";
+const SAY="(?:said|says|asked|asks|goes|went|yelled|shouted|screamed|whispered|replied|answered|wrote|texted|messaged|told me|told him|told her|told them|told us|was like|were like|is like|am like|'s like)";
+const NAME_INTRO="(?:(?:my|his|her|their|your|our) name(?:'s| is| was)|I'm called|I am called|(?:they|people|everyone|you can|just|please) call me|call me)";
+const INTRO_RE=`(?:${NAME_INTRO}|${WHO} ${SAY})`;
+const NOT_QUOTE=/^(that|about|to|if|whether|he|she|they|it was|so|something|nothing|anything|everything|a lot|this|his|her|their|yes,? that|no,? that|for|of|with|at|in|on|by)\b/i;
+const NOT_NAME=/^(I|I'm|it|it's|you|we|what|whatever|who|not|none|nothing|don't|the|a|an|unknown|secret|none of|no|none|idk|private)\b/i;
+const capW=w=>w.charAt(0).toUpperCase()+w.slice(1);
+function quoteBody(q,end){ q=q.trim().replace(/^["“”]|["“”]$/g,""); return '"'+capW(q)+(end||".")+'"'; }
+function quoteFix(t){
+  if(!$("autoPunct").checked) return t;
+  // 1) intro cut off by a sentence break: "My name is. I don't know." -> My name is, "I don't know."
+  t=t.replace(new RegExp(`\\b(${INTRO_RE})[.!?]\\s+(?!["“])([^.!?\\n]+)([.!?])`,"gi"),(m,intro,q,end)=>{
+    const isName=new RegExp(`^${NAME_INTRO}$`,"i").test(intro);
+    if(isName && !NOT_NAME.test(q) && q.trim().split(/\s+/).length<=3) return intro+" "+q.trim().split(/\s+/).map(capW).join(" ")+end;
+    if(!isName && NOT_QUOTE.test(q)) return intro+" "+q.charAt(0).toLowerCase()+q.slice(1)+end;
+    return intro+", "+quoteBody(q,end);
+  });
+  // 2) all in one sentence: "my name is I don't know." / "he said I'm leaving."
+  t=t.replace(new RegExp(`\\b(${INTRO_RE}) (?!["“])([^.!?\\n"“”]+)([.!?])`,"gi"),(m,intro,q,end)=>{
+    const isName=new RegExp(`^${NAME_INTRO}$`,"i").test(intro);
+    const words=q.trim().split(/\s+/);
+    if(isName){
+      if(!NOT_NAME.test(q) && words.length<=3) return intro+" "+words.map(capW).join(" ")+end;
+      return intro+", "+quoteBody(q,end);
+    }
+    if(NOT_QUOTE.test(q) || q.trim().startsWith(",")) return m;
+    return intro+", "+quoteBody(q,end);
+  });
+  return t.replace(/,\s*,/g,",");
+}
+
 function append(raw, sentence=true){
   let t=format(raw, sentence);
   if(!t) return;
@@ -338,7 +371,9 @@ function append(raw, sentence=true){
   const base=ta.value.trim()?ta.value.replace(/[ \t]+$/,""):"";
   if($("autoPunct").checked && (!base || /[.!?]\s*$/.test(base) || /\n$/.test(base))) t=capFirst(t);
   const sep = !base || /\n$/.test(base) || /^[\n.,!?;:]/.test(t) ? "" : " ";
-  ta.value=base+sep+t; ta.scrollTop=ta.scrollHeight; count();
+  const segStart = (S.state==="recording" && S.segStart!=null && S.segStart<=base.length) ? S.segStart : base.length;
+  const full=base+sep+t;
+  ta.value=full.slice(0,segStart)+quoteFix(full.slice(segStart)); ta.scrollTop=ta.scrollHeight; count();
 }
 function stripPunct(t){ return $("autoPunct").checked ? t : t.replace(/[.,!?;:]+(?=\s|$)/g,"").replace(/\s+/g," ").trim(); }
 
@@ -481,7 +516,7 @@ async function perfect(){
       const liveWords=(seg.text.match(/\S+/g)||[]).length, newWords=(text.match(/\S+/g)||[]).length;
       if(!text || (liveWords && newWords<liveWords*0.6)){ skipped++; continue; }
       const before=ta.value.slice(0,at).replace(/[ \t]+$/,"");
-      let body=format(stripPunct(text), true);
+      let body=quoteFix(format(stripPunct(text), true));
       if($("autoPunct").checked && (!before.trim() || /[.!?]\s*$/.test(before) || /\n$/.test(before))) body=capFirst(body);
       const sep = !before.trim() || /\n$/.test(before) || /^[\n.,!?;:]/.test(body) ? "" : " ";
       const after=ta.value.slice(at+seg.text.length);
