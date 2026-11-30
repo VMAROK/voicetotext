@@ -362,10 +362,34 @@ function startNative(){
   const sr=new NativeSR(); S.native=sr; S.lastFinal=""; S.nativeWanted=true;
   sr.continuous=true; sr.interimResults=true; sr.maxAlternatives=1;
   const l=$("lang").value; sr.lang = l==="auto" ? (navigator.language||"en-US") : ({en:"en-US",es:"es-ES",fr:"fr-FR",de:"de-DE",pt:"pt-BR",it:"it-IT",zh:"zh-CN",ja:"ja-JP",hi:"hi-IN",ar:"ar-SA"}[l]);
-  sr.onresult=e=>{ let interim=""; for(let i=e.resultIndex;i<e.results.length;i++){ const r=e.results[i]; if(r.isFinal){ let t=r[0].transcript.trim(); if(S.lastFinal && t.toLowerCase().startsWith(S.lastFinal.toLowerCase())) { const rest=t.slice(S.lastFinal.length).trim(); S.lastFinal=t; t=rest; if(!t) continue; } else S.lastFinal=t; append(t);} else interim+=r[0].transcript; } partial.textContent=interim; };
-  sr.onerror=e=>{ if(e.error==="not-allowed"||e.error==="service-not-allowed"){S.nativeWanted=false;say("Microphone blocked. Allow it in your browser's site settings.","err");} else if(e.error!=="no-speech"&&e.error!=="aborted") say("Speech error: "+e.error,"err"); };
-  sr.onend=()=>{ if(S.nativeWanted){ try{sr.start();return;}catch(e){} } partial.textContent=""; setState("idle"); afterStop(); };
-  try{ markStart(); sr.start(); setState("recording"); say(""); }catch(e){ say("Couldn't start: "+e.message,"err"); }
+  S.interim=""; S.restarts=[];
+  sr.onresult=e=>{ let interim=""; for(let i=e.resultIndex;i<e.results.length;i++){ const r=e.results[i]; if(r.isFinal){ let t=r[0].transcript.trim(); if(S.lastFinal && t.length>S.lastFinal.length && t.toLowerCase().startsWith(S.lastFinal.toLowerCase())) { const rest=t.slice(S.lastFinal.length).trim(); S.lastFinal=t; t=rest; if(!t) continue; } else S.lastFinal=t; append(t);} else interim+=r[0].transcript; } S.interim=interim; partial.textContent=interim; };
+  const fatal={
+    "not-allowed":"Microphone blocked. Allow microphone access for this site in your browser settings, then press Start again.",
+    "service-not-allowed":/iPhone|iPad|iPod/.test(navigator.userAgent)?"Speech recognition is off on this iPhone. Turn on Settings › General › Keyboard › Enable Dictation (and Siri), then reload. Or switch to On-device Whisper in settings.":"This browser blocks its speech service. Use Chrome, Edge or Safari, or switch to On-device Whisper in settings.",
+    "audio-capture":"No microphone was found, or another app is using it. Close other apps using the mic and try again.",
+    "network":"This browser couldn't reach its speech service (Brave and some networks block it). I switched you to On-device Whisper. Press Start again.",
+    "language-not-supported":"Your browser can't do live speech in this language. Pick another language or switch to On-device Whisper."
+  };
+  sr.onerror=e=>{
+    if(fatal[e.error]){ S.nativeWanted=false; S.nativeErr=fatal[e.error];
+      if(e.error==="network"||(e.error==="service-not-allowed"&&!/iPhone|iPad|iPod/.test(navigator.userAgent))){ $("engine").value="local"; set("cd_engine","local"); refreshEngine(); } }
+    else if(e.error!=="no-speech"&&e.error!=="aborted") S.nativeErr="Speech error: "+e.error+". Press Start to try again.";
+  };
+  sr.onend=()=>{
+    if(S.interim.trim()){ append(S.interim); S.interim=""; }   // never lose the last words
+    if(S.nativeWanted){
+      const now=Date.now(); S.restarts=S.restarts.filter(t=>now-t<5000); S.restarts.push(now);
+      if(S.restarts.length<=6){ try{ sr.start(); return; }catch(e){} }
+      S.nativeErr = S.nativeErr || "Live listening kept stopping on this browser. Press Start again, or switch to On-device Whisper in settings.";
+    }
+    S.nativeWanted=false; partial.textContent="";
+    setState("idle");
+    if(S.nativeErr){ say(S.nativeErr,"err"); S.nativeErr=""; }
+    afterStop();
+  };
+  S.nativeErr="";
+  try{ markStart(); sr.start(); setState("recording"); say(""); }catch(e){ S.nativeWanted=false; say("Couldn't start listening: "+e.message,"err"); }
 }
 function stopNative(){ S.nativeWanted=false; S.native?.stop(); }
 
