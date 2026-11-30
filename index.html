@@ -34,6 +34,8 @@ h1{font-size:1.25rem;font-weight:600;margin:0}
 .mic svg{width:22px;height:22px}
 .mic.live{background:var(--rec)}
 .mic:disabled{opacity:.5;cursor:not-allowed}
+.toggle{display:flex;gap:8px;align-items:center;font-size:.95rem;color:var(--ink);cursor:pointer;user-select:none}
+.toggle input{width:18px;height:18px;accent-color:var(--accent)}
 .timer{font-family:var(--mono);color:var(--muted);font-variant-numeric:tabular-nums}
 button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .sheet{background:var(--panel);border:1px solid var(--line);border-radius:10px;display:flex;flex-direction:column}
@@ -68,13 +70,14 @@ select,input[type=password],input[type=text]{font:inherit;font-size:.95rem;color
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
       <span id="micLabel">Start dictating</span>
     </button>
+    <label class="toggle"><input type="checkbox" id="autoPunct" checked> Auto punctuation</label>
     <span class="timer" id="timer"></span>
     <span class="toast" id="engineName"></span>
   </div>
   <div class="progress" id="progress" hidden><div id="progressBar"></div></div>
 
   <div class="sheet">
-    <textarea id="text" spellcheck="true" placeholder="Press Start, speak, then press Stop. Say “new paragraph” or “new line” for breaks. You can type and edit here too."></textarea>
+    <textarea id="text" spellcheck="true" placeholder="Press Start, speak, then press Stop. Say “comma”, “period”, “question mark”, “new line” or “new paragraph”. You can type and edit here too."></textarea>
     <div class="partial" id="partial" aria-live="polite"></div>
     <div class="meta"><span id="count">0 words</span><span>Draft saved on this device</span></div>
   </div>
@@ -130,6 +133,8 @@ const S = { state:"idle", rec:null, chunks:[], stream:null, mime:"", t0:0, tick:
 const get=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
 const set=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
 ta.value=get("cd_draft")||"";
+const ap=get("cd_autoPunct"); if(ap!==null) $("autoPunct").checked = ap==="1";
+$("autoPunct").addEventListener("change",e=>{set("cd_autoPunct",e.target.checked?"1":"0");say(e.target.checked?"Auto punctuation on.":"Auto punctuation off. Say “comma”, “period” and so on to punctuate.");});
 const NativeSR = window.SpeechRecognition || window.webkitSpeechRecognition;
 if(!get("cd_engine")) $("engine").value = NativeSR ? "native" : "local";
 for (const id of ["engine","lang","model","key","cloudModel"]) { const v=get("cd_"+id); if(v) $(id).value=v; $(id).addEventListener("change",()=>{set("cd_"+id,$(id).value);refreshEngine();}); }
@@ -148,13 +153,37 @@ function setState(s,label){
   $("statusText").textContent = label || {idle:"Ready",recording:"Listening",working:"Transcribing"}[s];
 }
 function progress(p){ $("progress").hidden = p==null; $("progressBar").style.width=(p||0)+"%"; }
-function append(t){
-  t=t.replace(/\s*\bnew paragraph\b[.,!?]?\s*/gi,"\n\n").replace(/\s*\bnew line\b[.,!?]?\s*/gi,"\n").trim();
+const Q=/^(who|what|when|where|why|how|which|whose|is|are|am|was|were|do|does|did|can|could|would|should|will|shall|may|might|have|has|had|isn't|aren't|don't|doesn't|didn't|can't|won't|wouldn't|shouldn't)\b/i;
+function spoken(t){
+  return t
+    .replace(/\s*\bnew paragraph\b[.,!?]?\s*/gi,"\n\n").replace(/\s*\bnew line\b[.,!?]?\s*/gi,"\n")
+    .replace(/\s*\b(question mark)\b[.,]?/gi,"?").replace(/\s*\b(exclamation (point|mark))\b[.,]?/gi,"!")
+    .replace(/\s*\b(full stop|period)\b[.,]?/gi,".").replace(/\s*\bcomma\b[.,]?/gi,",")
+    .replace(/\s*\bsemicolon\b[.,]?/gi,";").replace(/\s*\bcolon\b[.,]?/gi,":");
+}
+function capFirst(t){ return t.replace(/^(\s*)([a-z])/, (m,a,b)=>a+b.toUpperCase()); }
+function format(t, sentence){
+  // sentence=true: this chunk is a whole utterance (a pause ended it)
+  t=spoken(t.trim());
+  if(!$("autoPunct").checked) return t;
+  t=t.replace(/\bi\b/g,"I").replace(/\bi'(m|ll|ve|d)\b/gi,(m,x)=>"I'"+x.toLowerCase());
+  t=t.replace(/([.!?]\s+|\n\s*)([a-z])/g,(m,a,b)=>a+b.toUpperCase());
+  if(sentence && t && !/[.!?,;:]$/.test(t) && !/\n$/.test(t)){
+    const last=t.split(/[.!?\n]\s*/).filter(Boolean).pop()||t;
+    t+= Q.test(last.trim()) ? "?" : ".";
+  }
+  return t;
+}
+function append(raw, sentence=true){
+  let t=format(raw, sentence);
   if(!t) return;
   S.prev=ta.value; $("undo").disabled=false;
-  const sep = !ta.value.trim() ? "" : /\n$/.test(ta.value) || /^\n/.test(t) ? "" : " ";
-  ta.value=(ta.value.trim()?ta.value:"")+sep+t; ta.scrollTop=ta.scrollHeight; count();
+  const base=ta.value.trim()?ta.value.replace(/[ \t]+$/,""):"";
+  if($("autoPunct").checked && (!base || /[.!?]\s*$/.test(base) || /\n$/.test(base))) t=capFirst(t);
+  const sep = !base || /\n$/.test(base) || /^[\n.,!?;:]/.test(t) ? "" : " ";
+  ta.value=base+sep+t; ta.scrollTop=ta.scrollHeight; count();
 }
+function stripPunct(t){ return $("autoPunct").checked ? t : t.replace(/[.,!?;:]+(?=\s|$)/g,"").replace(/\s+/g," ").trim(); }
 
 /* ---------- engine selection ---------- */
 function refreshEngine(){
@@ -200,7 +229,7 @@ async function onRecorded(){
   setState("working");
   try{
     const text = $("engine").value==="cloud" ? await transcribeCloud(blob) : await transcribeLocal(blob);
-    append(text); say(text.trim()?"Done.":"No speech detected.", text.trim()?"ok":"");
+    append(stripPunct(text)); say(text.trim()?"Done.":"No speech detected.", text.trim()?"ok":"");
   }catch(e){ console.error(e); say(e.message||String(e),"err"); }
   progress(null); setState("idle");
 }
@@ -214,7 +243,7 @@ async function transcribeCloud(blob){
   fd.append("file",blob,"dictation."+ext);
   fd.append("model",$("cloudModel").value.trim()||"gpt-4o-transcribe");
   if($("lang").value!=="auto") fd.append("language",$("lang").value);
-  fd.append("prompt","Transcribe exactly with correct punctuation, capitalization and paragraphing.");
+  if($("autoPunct").checked) fd.append("prompt","Transcribe exactly with correct punctuation, capitalization and paragraphing.");
   const r=await fetch("https://api.openai.com/v1/audio/transcriptions",{method:"POST",headers:{Authorization:"Bearer "+key},body:fd});
   const j=await r.json().catch(()=>({}));
   if(!r.ok) throw new Error(r.status===401?"OpenAI rejected the API key. Check it in settings.":"OpenAI error: "+(j.error?.message||r.status));
@@ -271,7 +300,7 @@ function startNative(){
   const sr=new NativeSR(); S.native=sr; S.lastFinal=""; S.nativeWanted=true;
   sr.continuous=true; sr.interimResults=true; sr.maxAlternatives=1;
   const l=$("lang").value; sr.lang = l==="auto" ? (navigator.language||"en-US") : ({en:"en-US",es:"es-ES",fr:"fr-FR",de:"de-DE",pt:"pt-BR",it:"it-IT",zh:"zh-CN",ja:"ja-JP",hi:"hi-IN",ar:"ar-SA"}[l]);
-  sr.onresult=e=>{ let interim=""; for(let i=e.resultIndex;i<e.results.length;i++){ const r=e.results[i]; if(r.isFinal){ let t=r[0].transcript.trim(); if(S.lastFinal && t.toLowerCase().startsWith(S.lastFinal.toLowerCase())) { const rest=t.slice(S.lastFinal.length).trim(); S.lastFinal=t; t=rest; if(!t) continue; } else S.lastFinal=t; t=t.charAt(0).toUpperCase()+t.slice(1); if(!/[.!?]$/.test(t)) t+="."; append(t);} else interim+=r[0].transcript; } partial.textContent=interim; };
+  sr.onresult=e=>{ let interim=""; for(let i=e.resultIndex;i<e.results.length;i++){ const r=e.results[i]; if(r.isFinal){ let t=r[0].transcript.trim(); if(S.lastFinal && t.toLowerCase().startsWith(S.lastFinal.toLowerCase())) { const rest=t.slice(S.lastFinal.length).trim(); S.lastFinal=t; t=rest; if(!t) continue; } else S.lastFinal=t; append(t);} else interim+=r[0].transcript; } partial.textContent=interim; };
   sr.onerror=e=>{ if(e.error==="not-allowed"||e.error==="service-not-allowed"){S.nativeWanted=false;say("Microphone blocked. Allow it in your browser's site settings.","err");} else if(e.error!=="no-speech"&&e.error!=="aborted") say("Speech error: "+e.error,"err"); };
   sr.onend=()=>{ if(S.nativeWanted){ try{sr.start();return;}catch(e){} } partial.textContent=""; setState("idle"); };
   try{ sr.start(); setState("recording"); say(""); }catch(e){ say("Couldn't start: "+e.message,"err"); }
