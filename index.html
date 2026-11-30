@@ -17,13 +17,14 @@
 :root{
   --bg:#f3f5f7; --panel:#ffffff; --ink:#15202b; --muted:#5d6b78; --line:#d8dee4;
   --accent:#1f5fbf; --rec:#d1342f; --ok:#1d7f4e; --soft:#8a97a3;
+  --page:#ffffff; --page-ink:#1b1b1b; --viewer-bg:#d9dde2;
   --sans:"IBM Plex Sans",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
   --mono:"IBM Plex Mono",ui-monospace,Menlo,Consolas,monospace;
   color-scheme:light;
 }
 @media (prefers-color-scheme:dark){:root{
   --bg:#0f151b; --panel:#17202a; --ink:#e6edf3; --muted:#93a1ae; --line:#2a3642;
-  --accent:#6aa3ff; --rec:#ff6b63; --ok:#4cc58a; --soft:#6b7b89; color-scheme:dark}}
+  --accent:#6aa3ff; --rec:#ff6b63; --ok:#4cc58a; --soft:#6b7b89; --viewer-bg:#0a0e12; color-scheme:dark}}
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 html,body{min-height:100%;margin:0}
@@ -86,6 +87,16 @@ select,input[type=password],input[type=text]{font:inherit;font-size:.95rem;color
 .doc-state.dirty{color:var(--rec)} .doc-state.saved{color:var(--ok)}
 .doc-view{background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:12px 14px;max-height:260px;overflow:auto;white-space:pre-wrap;font:400 .95rem/1.6 var(--sans);overflow-wrap:anywhere}
 .doc-view mark{background:color-mix(in srgb,var(--accent) 22%,transparent);color:inherit;border-radius:3px}
+.newdoc{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;align-items:end;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:12px}
+.viewer{position:fixed;inset:0;z-index:50;background:var(--viewer-bg);display:flex;flex-direction:column}
+.viewer-bar{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top)) max(16px,env(safe-area-inset-right)) 10px max(16px,env(safe-area-inset-left));background:var(--panel);border-bottom:1px solid var(--line)}
+.viewer-title{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.viewer-scroll{flex:1;overflow:auto;-webkit-overflow-scrolling:touch;padding:24px max(12px,env(safe-area-inset-right)) calc(32px + env(safe-area-inset-bottom)) max(12px,env(safe-area-inset-left))}
+.page{background:var(--page);color:var(--page-ink);max-width:816px;min-height:min(1056px,85vh);margin:0 auto;padding:clamp(28px,8vw,96px) clamp(22px,9vw,96px);box-shadow:0 1px 3px rgba(0,0,0,.18),0 8px 28px rgba(0,0,0,.14);font:400 12pt/1.6 "Iowan Old Style","Palatino Linotype",Palatino,Georgia,"Times New Roman",serif;overflow-wrap:anywhere}
+.page p{margin:0 0 .9em;white-space:pre-wrap}
+.page p.blank{min-height:1em}
+.page .empty{color:#8a8f95;font-style:italic}
+.page mark{background:#fff3a8;color:inherit}
 .doc-empty{color:var(--muted);font-size:.92rem;margin:0}
 @media (display-mode: standalone){ html,body{overscroll-behavior:none} }
 </style>
@@ -138,18 +149,33 @@ select,input[type=password],input[type=text]{font:inherit;font-size:.95rem;color
     <div class="doc-head">
       <div><div class="doc-name" id="docName">No document open</div><div class="doc-state" id="docState"></div></div>
       <div class="actions">
+        <button class="btn" id="docNew" type="button">New document</button>
         <button class="btn" id="docOpen" type="button">Open document</button>
-        <button class="btn" id="docSave" type="button" hidden>Download updated file</button>
+        <button class="btn" id="docViewBtn" type="button" hidden>View</button>
+        <button class="btn" id="docSave" type="button" hidden>Download</button>
       </div>
     </div>
+    <form class="newdoc" id="newDocForm" hidden>
+      <label class="field">Name<input type="text" id="newDocName" value="Dictation" autocomplete="off"></label>
+      <label class="field">Type<select id="newDocType"><option value="docx">Word (.docx)</option><option value="txt">Plain text (.txt)</option></select></label>
+      <div class="actions"><button class="btn primary" type="submit">Create</button><button class="btn" type="button" id="newDocCancel">Cancel</button></div>
+    </form>
     <input type="file" id="docFile" accept=".txt,.md,.markdown,.docx,text/plain,text/markdown,application/vnd.openxmlformats-officedocument.wordprocessingml.document" hidden>
-    <p class="doc-empty" id="docEmpty">Open a .txt, .md or .docx file. What you dictate gets added to the end of it. Nothing already in it is changed.</p>
+    <p class="doc-empty" id="docEmpty">Create a new document, or open a .txt, .md or .docx file. What you dictate gets added to the end of it. Nothing already in it is changed.</p>
     <div class="doc-view" id="docView" hidden></div>
     <div class="actions" id="docActions" hidden>
       <button class="btn primary" id="docAdd" type="button">Add to document</button>
       <label class="toggle"><input type="checkbox" id="autoAdd"> Auto-add when I press Stop</label>
     </div>
   </section>
+
+  <div class="viewer" id="viewer" hidden role="dialog" aria-modal="true" aria-labelledby="viewerTitle">
+    <div class="viewer-bar">
+      <span class="viewer-title" id="viewerTitle"></span>
+      <div class="actions"><button class="btn sm" id="viewerDownload" type="button">Download</button><button class="btn sm primary" id="viewerClose" type="button">Close</button></div>
+    </div>
+    <div class="viewer-scroll" id="viewerScroll"><article class="page" id="viewerPage"></article></div>
+  </div>
 
   <details id="settings">
     <summary>Speech engine &amp; settings</summary>
@@ -549,11 +575,12 @@ function renderDoc(){
   $("docName").textContent = open ? D.name : "No document open";
   $("docEmpty").hidden=open; $("docView").hidden=!open; $("docActions").hidden=!open;
   $("docSave").hidden = !open || !!D.handle;
-  $("docSave").disabled = !D.dirty;
+  $("docSave").disabled = !D.local && !D.dirty;
+  $("docViewBtn").hidden = !open;
   $("docOpen").textContent = open ? "Open another" : "Open document";
   const st=$("docState");
-  st.className="doc-state"+(D.dirty?" dirty":open?" saved":"");
-  st.textContent = !open ? "" : D.handle ? (D.dirty?"Saving…":"Saved to the original file") : (D.dirty?"Changes not downloaded yet":"Up to date");
+  st.className="doc-state"+(D.dirty&&!D.local?" dirty":open?" saved":"");
+  st.textContent = !open ? "" : D.local ? "Saved on this device" : D.handle ? (D.dirty?"Saving…":"Saved to the original file") : (D.dirty?"Changes not downloaded yet":"Up to date");
   if(!open) return;
   const v=$("docView"); v.textContent="";
   const full = D.kind==="docx" ? docxText(D.xml) : D.text;
@@ -573,7 +600,7 @@ async function loadFile(file, handle){
     } else if(["txt","md","markdown"].includes(ext) || file.type.startsWith("text/")){
       Object.assign(D,{kind:"text",text:await file.text(),zip:null,xml:""});
     } else { say("Open a .txt, .md or .docx file.","err"); return; }
-    Object.assign(D,{name:file.name,handle:handle||null,dirty:false,lastAdded:""});
+    Object.assign(D,{name:file.name,handle:handle||null,dirty:false,lastAdded:"",local:false}); forgetLocalDoc();
     say("Opened "+file.name+".","ok"); renderDoc();
   }catch(e){ say(e.message||"Couldn't open that file.","err"); }
 }
@@ -588,6 +615,7 @@ $("docOpen").onclick=async()=>{
 };
 $("docFile").onchange=e=>{ const f=e.target.files[0]; if(f) loadFile(f,null); e.target.value=""; };
 async function docBlob(){
+  if(D.kind==="docx" && !D.zip) D.zip=newDocxZip();
   if(D.kind==="docx"){ D.zip.file("word/document.xml",D.xml); return await D.zip.generateAsync({type:"blob",mimeType:"application/vnd.openxmlformats-officedocument.wordprocessingml.document"}); }
   return new Blob([D.text],{type:"text/plain;charset=utf-8"});
 }
@@ -599,7 +627,7 @@ async function saveDoc(){
     catch(e){ D.handle=null; say("Couldn't write to the original file, so you can download the updated copy instead.","err"); renderDoc(); return false; }
   }
   const a=document.createElement("a"); a.href=URL.createObjectURL(blob); a.download=D.name; document.body.append(a); a.click(); a.remove();
-  setTimeout(()=>URL.revokeObjectURL(a.href),4000); D.dirty=false; renderDoc(); return true;
+  setTimeout(()=>URL.revokeObjectURL(a.href),4000); D.dirty=false; renderDoc(); if(D.local) say("Downloaded "+D.name+".","ok"); return true;
 }
 $("docSave").onclick=saveDoc;
 async function addToDoc(fromAuto){
@@ -616,17 +644,76 @@ async function addToDoc(fromAuto){
     const sep = !D.text ? "" : /\n$/.test(D.text) ? "" : "\n";
     D.text += sep + add + "\n";
   }
-  D.lastAdded = add; D.dirty=true;
+  D.lastAdded = add; D.dirty=true; if(D.local){ storeLocalDoc(); D.dirty=false; }
   const n=(add.match(/\S+/g)||[]).length;
   S.prev=ta.value; ta.value=""; S.segs=[]; showPerfect(); count(); $("undo").disabled=false;
   renderDoc();
-  if(D.handle){ if(await saveDoc()) say(`Added ${n} word${n===1?"":"s"} to ${D.name} and saved.`,"ok"); }
+  if(D.local) say(`Added ${n} word${n===1?"":"s"} to ${D.name}. Saved on this device.`,"ok");
+  else if(D.handle){ if(await saveDoc()) say(`Added ${n} word${n===1?"":"s"} to ${D.name} and saved.`,"ok"); }
   else say(`Added ${n} word${n===1?"":"s"} to ${D.name}. Press “Download updated file” to save it.`,"ok");
 }
 $("docAdd").onclick=()=>addToDoc(false);
 const aa=get("cd_autoAdd"); if(aa!==null) $("autoAdd").checked = aa==="1";
 $("autoAdd").addEventListener("change",e=>set("cd_autoAdd",e.target.checked?"1":"0"));
 function afterStop(){ if($("autoAdd").checked && D.kind) addToDoc(true); }
+
+/* ---------- new documents (kept on this device) and the page viewer ---------- */
+const W_NS='xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"';
+const EMPTY_DOCX_XML=`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document ${W_NS}><w:body><w:sectPr><w:pgSz w:w="12240" w:h="15840"/><w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr></w:body></w:document>`;
+function newDocxZip(){
+  const z=new JSZip();
+  z.file("[Content_Types].xml",'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/></Types>');
+  z.file("_rels/.rels",'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+  z.file("word/_rels/document.xml.rels",'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>');
+  z.file("word/styles.xml",`<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles ${W_NS}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri" w:eastAsia="Calibri" w:cs="Calibri"/><w:sz w:val="24"/><w:szCs w:val="24"/></w:rPr></w:rPrDefault><w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="276" w:lineRule="auto"/></w:pPr></w:pPrDefault></w:docDefaults></w:styles>`);
+  z.file("word/document.xml",D.xml||EMPTY_DOCX_XML);
+  return z;
+}
+function storeLocalDoc(){ try{ localStorage.setItem("cd_doc",JSON.stringify({name:D.name,kind:D.kind,text:D.text,xml:D.kind==="docx"?D.xml:""})); }catch(e){ say("This device ran out of storage for the document. Download it to keep a copy.","err"); } }
+function forgetLocalDoc(){ try{ localStorage.removeItem("cd_doc"); }catch(e){} }
+function restoreLocalDoc(){
+  let d=null; try{ d=JSON.parse(localStorage.getItem("cd_doc")||"null"); }catch(e){}
+  if(!d || !d.name) return;
+  Object.assign(D,{name:d.name,kind:d.kind,text:d.text||"",xml:d.xml||"",zip:null,handle:null,dirty:false,lastAdded:"",local:true});
+}
+$("docNew").onclick=()=>{ $("newDocForm").hidden=false; $("newDocName").focus(); $("newDocName").select(); };
+$("newDocCancel").onclick=()=>{ $("newDocForm").hidden=true; };
+$("newDocForm").addEventListener("submit",e=>{
+  e.preventDefault();
+  const type=$("newDocType").value;
+  if(type==="docx" && !window.JSZip){ say("Word support didn't load. Check your connection, or choose Plain text.","err"); return; }
+  let base=($("newDocName").value||"Dictation").trim().replace(/[\\/:*?"<>|]+/g,"").replace(/\.(docx|txt)$/i,"") || "Dictation";
+  if(D.local && D.kind && !confirmReplace){ confirmReplace=true; $("newDocForm").querySelector("[type=submit]").textContent="Replace current document?"; setTimeout(()=>{confirmReplace=false;$("newDocForm").querySelector("[type=submit]").textContent="Create";},4000); return; }
+  confirmReplace=false; $("newDocForm").querySelector("[type=submit]").textContent="Create";
+  Object.assign(D,{name:base+"."+type,kind:type==="docx"?"docx":"text",text:"",xml:type==="docx"?EMPTY_DOCX_XML:"",zip:null,handle:null,dirty:false,lastAdded:"",local:true});
+  storeLocalDoc(); $("newDocForm").hidden=true; renderDoc();
+  say("Created "+D.name+". Dictate, then press Add to document.","ok");
+});
+let confirmReplace=false;
+function docParagraphs(){ return (D.kind==="docx" ? docxText(D.xml) : D.text).replace(/\n+$/,"").split("\n"); }
+let lastFocus=null;
+function openViewer(){
+  if(!D.kind) return;
+  lastFocus=document.activeElement;
+  $("viewerTitle").textContent=D.name;
+  const pg=$("viewerPage"); pg.textContent="";
+  const paras=docParagraphs();
+  if(paras.length===1 && !paras[0].trim()){ const p=document.createElement("p"); p.className="empty"; p.textContent="This document is empty. Dictate and press Add to document."; pg.append(p); }
+  else {
+    const added=(D.lastAdded||"").split("\n"); const markFrom = D.lastAdded ? paras.length-added.length : paras.length;
+    paras.forEach((line,i)=>{ const p=document.createElement("p"); if(!line.trim()) p.className="blank";
+      if(i>=markFrom && line.trim()){ const m=document.createElement("mark"); m.textContent=line; p.append(m); } else p.textContent=line; pg.append(p); });
+  }
+  $("viewer").hidden=false; document.body.style.overflow="hidden";
+  $("viewerScroll").scrollTop=0; $("viewerClose").focus();
+}
+function closeViewer(){ $("viewer").hidden=true; document.body.style.overflow=""; lastFocus?.focus?.(); }
+$("docViewBtn").onclick=openViewer;
+$("viewerClose").onclick=closeViewer;
+$("viewerDownload").onclick=()=>{ if(D.handle) saveDoc().then(ok=>ok&&say("Saved to the original file.","ok")); else saveDoc(); };
+document.addEventListener("keydown",e=>{ if(e.key==="Escape" && !$("viewer").hidden) closeViewer(); });
+restoreLocalDoc();
+
 window.addEventListener("beforeunload",e=>{ if(D.dirty && !D.handle){ e.preventDefault(); e.returnValue=""; } });
 renderDoc();
 
@@ -754,7 +841,7 @@ function toggle(){
   else if(S.state==="idle"){ e==="native" ? startNative() : startRecording(); }
 }
 mic.onclick=toggle;
-document.addEventListener("keydown",ev=>{ if(ev.code==="Space"&&!ev.repeat&&!["TEXTAREA","INPUT","SELECT","BUTTON"].includes(document.activeElement.tagName)){ev.preventDefault();toggle();} });
+document.addEventListener("keydown",ev=>{ if(ev.code==="Space"&&!ev.repeat&&$("viewer").hidden&&!["TEXTAREA","INPUT","SELECT","BUTTON"].includes(document.activeElement.tagName)){ev.preventDefault();toggle();} });
 $("copy").onclick=()=>{ (navigator.clipboard?.writeText(ta.value)||Promise.reject()).then(()=>say("Copied.","ok"),()=>{ta.select();document.execCommand?.("copy");say("Copied (or press Ctrl+C / ⌘C).");}); };
 $("undo").onclick=()=>{ if(S.prev!==null){ta.value=S.prev;S.prev=null;count();$("undo").disabled=true;say("Undone.");} };
 let armed=false;
