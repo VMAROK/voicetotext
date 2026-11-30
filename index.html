@@ -80,6 +80,7 @@ select,input[type=password],input[type=text]{font:inherit;font-size:.95rem;color
       <span id="micLabel">Start dictating</span>
     </button>
     <label class="toggle"><input type="checkbox" id="autoPunct" checked> Auto punctuation</label>
+    <label class="toggle" id="accWrap"><input type="checkbox" id="accuracy" checked> Accuracy boost</label>
     <span class="timer" id="timer"></span>
     <span class="toast" id="engineName"></span>
   </div>
@@ -132,14 +133,15 @@ select,input[type=password],input[type=text]{font:inherit;font-size:.95rem;color
           <option value="ja">Japanese</option><option value="hi">Hindi</option><option value="ar">Arabic</option>
         </select>
       </label>
-      <label class="field" data-for="local">On-device model
+      <label class="field">Whisper model (Accuracy boost and on-device engine)
         <select id="model">
-          <option value="onnx-community/whisper-small">Small – more accurate (~250 MB, one-time)</option>
-          <option value="onnx-community/whisper-base">Base – faster (~80 MB, one-time)</option>
+          <option value="onnx-community/whisper-base">Base – fast (about 130 MB, one-time)</option>
+          <option value="onnx-community/whisper-small">Small – most accurate, slower (~250 MB, one-time)</option>
         </select>
       </label>
     </div>
     <p class="note" id="engineNote"></p>
+    <p class="note">Accuracy boost: while you see live words, the app also records your voice. When you press Stop, Whisper re-checks the whole recording on your device, catching words the live engine missed and adding proper punctuation. The first time, the model (about 130 MB) downloads once. Your audio never leaves your device for this step.</p>
   </details>
 </div>
 
@@ -266,6 +268,7 @@ function stripPunct(t){ return $("autoPunct").checked ? t : t.replace(/[.,!?;:]+
 function refreshEngine(){
   const e=$("engine").value;
   document.querySelectorAll("[data-for]").forEach(el=>el.hidden=el.dataset.for!==e);
+  $("accWrap").hidden = e!=="native";
   const notes={
     local:"Runs Whisper entirely in your browser. Works in Chrome, Edge, Firefox, Safari and mobile browsers. The model downloads once, then works offline. Your audio never leaves your device.",
     native:"Uses your browser's own speech service and shows words live. Not available in Firefox. Accuracy varies by browser."
@@ -326,7 +329,7 @@ async function loadLocal(){
     try{
       if(gpu) return await pipeline("automatic-speech-recognition",id,{device:"webgpu",dtype:{encoder_model:"fp32",decoder_model_merged:"q4"},progress_callback:onProg});
     }catch(e){ console.warn("WebGPU failed, using WASM",e); }
-    return await pipeline("automatic-speech-recognition",id,{device:"wasm",dtype:"q8",progress_callback:onProg});
+    return await pipeline("automatic-speech-recognition",id,{device:"wasm",dtype: id.endsWith("base") ? {encoder_model:"fp32",decoder_model_merged:"q8"} : "q8",progress_callback:onProg});
   })();
   try{ S.asr=await S.loading; } catch(e){ S.loading=null; S.asrId=""; throw new Error("Couldn't load the speech model. Check your connection and try again."); }
   progress(null);
@@ -356,10 +359,50 @@ async function transcribeLocal(blob){
 }
 
 /* ---------- browser built-in (live) ---------- */
+
+/* ---------- accuracy boost: record alongside live speech, re-check with Whisper on Stop ---------- */
+async function startShadow(){
+  S.sh=null;
+  if(!$("accuracy").checked || !navigator.mediaDevices?.getUserMedia) return;
+  const mime=pickMime(); if(mime===null) return;
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true,autoGainControl:true}});
+    if(S.state!=="recording"){ stream.getTracks().forEach(t=>t.stop()); return; }
+    const rec = mime ? new MediaRecorder(stream,{mimeType:mime}) : new MediaRecorder(stream);
+    const sh={stream,rec,chunks:[],mime:rec.mimeType||mime||"audio/webm"};
+    sh.done=new Promise(res=>{ rec.onstop=res; });
+    rec.ondataavailable=e=>{ if(e.data.size) sh.chunks.push(e.data); };
+    rec.start(1000); S.sh=sh;
+    loadLocal().then(()=>progress(null)).catch(()=>{});      // fetch the model in the background
+  }catch(e){ S.sh=null; }
+}
+async function finishShadow(){
+  const sh=S.sh; S.sh=null;
+  if(!sh){ setState("idle"); afterStop(); return; }
+  if(sh.rec.state!=="inactive") sh.rec.stop();
+  await sh.done; sh.stream.getTracks().forEach(t=>t.stop());
+  const blob=new Blob(sh.chunks,{type:sh.mime});
+  const start=S.segStart||0, liveText=ta.value.slice(start), snapshot=ta.value;
+  if(blob.size<2000){ setState("idle"); afterStop(); return; }
+  setState("working","Improving accuracy");
+  try{
+    S.mime=sh.mime;
+    const text=(await transcribeLocal(blob)).trim();
+    const liveWords=(liveText.match(/\S+/g)||[]).length, newWords=(text.match(/\S+/g)||[]).length;
+    if(ta.value!==snapshot){ say("You edited the text, so the accuracy check was skipped."); }
+    else if(text && (liveWords===0 || newWords>=liveWords*0.6)){
+      ta.value=snapshot.slice(0,start); count();
+      append(stripPunct(text)); S.prev=snapshot; $("undo").disabled=false;
+      say(liveWords===0?"Done.":"Accuracy check done. Undo brings back the live version.","ok");
+    } else if(liveWords) say("Kept the live text.");
+  }catch(e){ console.error(e); say("Accuracy check didn't run ("+(e.message||e)+"). Your live text was kept.","err"); }
+  progress(null); setState("idle"); afterStop();
+}
+
 function markStart(){ S.segStart = ta.value.length; }
 function startNative(){
   if(!NativeSR){ say("This browser has no built-in speech engine. Switch to On-device Whisper in settings.","err"); $("settings").open=true; return; }
-  const sr=new NativeSR(); S.native=sr; S.lastFinal=""; S.nativeWanted=true;
+  S.liveDown=false; const sr=new NativeSR(); S.native=sr; S.lastFinal=""; S.nativeWanted=true;
   sr.continuous=true; sr.interimResults=true; sr.maxAlternatives=1;
   const l=$("lang").value; sr.lang = l==="auto" ? (navigator.language||"en-US") : ({en:"en-US",es:"es-ES",fr:"fr-FR",de:"de-DE",pt:"pt-BR",it:"it-IT",zh:"zh-CN",ja:"ja-JP",hi:"hi-IN",ar:"ar-SA"}[l]);
   S.interim=""; S.restarts=[];
@@ -398,17 +441,25 @@ function startNative(){
       if(S.restarts.length<=6){ try{ S.committed=""; sr.start(); return; }catch(e){} }
       S.nativeErr = S.nativeErr || "Live listening kept stopping on this browser. Press Start again, or switch to On-device Whisper in settings.";
     }
+    if(!S.userStopped && S.sh && S.sh.rec.state==="recording"){
+      S.nativeWanted=false; S.liveDown=true;
+      partial.textContent="Still recording. Your words will appear when you press Stop.";
+      return;
+    }
     S.nativeWanted=false; partial.textContent="";
+    if(S.nativeErr && !S.sh){ say(S.nativeErr,"err"); }
+    S.nativeErr="";
+    if(S.sh){ finishShadow(); return; }
     setState("idle");
-    if(S.nativeErr){ say(S.nativeErr,"err"); S.nativeErr=""; }
     afterStop();
   };
   S.nativeErr="";
   clearTimeout(S.heardTimer); S.heard=false; sr.onaudiostart=()=>{S.heard=true;};
-  S.heardTimer=setTimeout(()=>{ if(S.nativeWanted && !S.heard && !ta.value.slice(S.segStart||0).trim()) say("Not hearing anything yet. Check that Safari has microphone access (aA menu › Website Settings › Microphone › Allow).","err"); },8000);
-  try{ markStart(); sr.start(); setState("recording"); say(""); }catch(e){ S.nativeWanted=false; say("Couldn't start listening: "+e.message,"err"); }
+  S.heardTimer=setTimeout(()=>{ if(S.nativeWanted && !S.heard && !S.sh && !ta.value.slice(S.segStart||0).trim()) say("Not hearing anything yet. Check that Safari has microphone access (aA menu › Website Settings › Microphone › Allow).","err"); },8000);
+  S.userStopped=false;
+  try{ markStart(); sr.start(); setState("recording"); say(""); startShadow(); }catch(e){ S.nativeWanted=false; say("Couldn't start listening: "+e.message,"err"); }
 }
-function stopNative(){ S.nativeWanted=false; S.native?.stop(); }
+function stopNative(){ S.userStopped=true; S.nativeWanted=false; if(S.liveDown){ S.liveDown=false; partial.textContent=""; finishShadow(); } else S.native?.stop(); }
 
 
 
@@ -502,6 +553,8 @@ async function addToDoc(fromAuto){
   else say(`Added ${n} word${n===1?"":"s"} to ${D.name}. Press “Download updated file” to save it.`,"ok");
 }
 $("docAdd").onclick=()=>addToDoc(false);
+const acc=get("cd_accuracy"); if(acc!==null) $("accuracy").checked = acc==="1";
+$("accuracy").addEventListener("change",e=>{set("cd_accuracy",e.target.checked?"1":"0"); if(e.target.checked) say("Accuracy boost on. The first use downloads the speech model once.");});
 const aa=get("cd_autoAdd"); if(aa!==null) $("autoAdd").checked = aa==="1";
 $("autoAdd").addEventListener("change",e=>set("cd_autoAdd",e.target.checked?"1":"0"));
 function afterStop(){ if($("autoAdd").checked && D.kind) addToDoc(true); }
@@ -511,7 +564,7 @@ renderDoc();
 /* ---------- controls ---------- */
 function toggle(){
   const e=$("engine").value;
-  if(S.state==="recording"){ S.native&&S.nativeWanted ? stopNative() : stopRecording(); }
+  if(S.state==="recording"){ S.native&&(S.nativeWanted||S.liveDown) ? stopNative() : stopRecording(); }
   else if(S.state==="idle"){ e==="native" ? startNative() : startRecording(); }
 }
 mic.onclick=toggle;
